@@ -123,6 +123,17 @@ the block property and outlines its cards with nothing pending — the path wher
 property only because it is invalid. The tree row is highlighted while the page has unpublished
 changes and clears the moment it is published.
 
+Languages were exercised against `test/TestSite` on Umbraco 18.1.1 and 18.4.0, with two languages, a
+page type that varies by culture, an invariant Block List and an element type that varies by
+culture. A page published in both languages whose blocks were then saved in another storage order
+and published again answers `Published`, at the top level and for a nested Block List, although its
+stored values differ (and although 18.1.1 itself marks the default language as having pending
+changes). On top of that page, each of these saved without publishing is still flagged, and only
+it: an edit to one language's copy in one block, an edit to a shared value in a block, a nested
+block edited, a block added, removed, moved, or hidden for one language, a page field edited, and a
+language that has never been published. Each is credited to the editor by name, including the
+site's first administrator.
+
 ## Releasing
 
 nuget.org publishing is Trusted Publishing (OIDC) — no API key is stored anywhere. One-time setup:

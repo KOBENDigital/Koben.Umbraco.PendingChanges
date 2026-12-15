@@ -2,7 +2,7 @@
   "$schema": "../../umbraco-package-schema.json",
   "name": "Koben.PendingChanges",
   "id": "Koben.PendingChanges",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "allowTelemetry": false,
   "extensions": [
     {

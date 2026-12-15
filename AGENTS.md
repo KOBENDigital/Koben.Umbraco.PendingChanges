@@ -29,6 +29,18 @@ bearing and neither is obvious:
   an editor would click. `expose` entries carry a `contentKey` too and must not be mistaken for a
   pairing — the reader takes a pairing only from an object carrying both keys.
 
+- **A saved and a published block value can hold the same blocks and differ as text, for good.**
+  Once an element type varies by culture, publishing does not copy the saved value: Umbraco merges
+  it into the published one (`MergePartialPropertyValueForCulture`), and the result keeps the
+  published value's order for `contentData`, `settingsData` and the values in each element. A save
+  that stores the same blocks in another order (a whole value written through the Management API,
+  blocks deleted and added back) then never matches again, and Umbraco 18.1 marks the default
+  language as having pending changes for it. 18.4 stopped doing that by comparing the blocks
+  instead; it still stores the two values differently. So the property comparison falls back to
+  `BlockValueReader.Canonicalise` when the text differs, and element values go through the same
+  reduction. Only what Umbraco treats as unordered is sorted: `layout` is the order of blocks on
+  the page and is compared as it stands.
+
 The reader is deliberately shape-driven rather than bound to a property editor alias: it looks for
 `contentData`/`settingsData` anywhere in a value, which is what makes one pass cover Block List,
 Block Grid, Block (single) and rich text blocks.
@@ -102,6 +114,14 @@ the version must be bumped whenever the script changes. See the README section f
 18.0.2. See the README before lowering it — `IContent.Published` and `IContent.PublishedVersionId`
 moved interfaces in 18 and the break is at runtime, not compile time.
 
+## Attribution reads Umbraco's version history, which has two traps
+
+- `IContentVersionService.GetPagedContentVersionsAsync` with a null culture answers with the
+  versions that have *no* culture, which for a document that varies by culture is none at all. Ask
+  once per culture the document has and merge by version id.
+- The built-in super user's id is `-1`. Filter out `Constants.Security.UnknownUserId` (0), never
+  "ids below one", or everything the site's first administrator saves is credited to "Unknown user".
+
 ## Verification
 
 No test project (deliberate). Verify against a real backoffice: a page with unpublished edits shows
@@ -115,3 +135,10 @@ Then: edit one block, leave another alone, add a third, and add one inside anoth
 published. The endpoint should name exactly those, and the editor should mark exactly those cards.
 Reading the raw value out of `umbracoPropertyData` is the fastest way to see what the comparison is
 actually being handed.
+
+For languages, the page to build varies by culture with an invariant Block List whose element type
+varies by culture, in a site with two languages. Publish it, save the same blocks again with
+`contentData` in another order (a `PUT` to the Management API does it), and publish again: the
+stored values now differ and the endpoint must still answer `Published`. Then make one real edit
+on top and check that exactly that block is named, with the editor's name rather than "Unknown
+user".
