@@ -108,7 +108,7 @@ public sealed class PendingChangesService : IPendingChangesService
         {
             foreach (IPropertyValue value in property.Values)
             {
-                if (!ValuesDiffer(value.EditedValue, value.PublishedValue))
+                if (!StoredValuesDiffer(value.EditedValue, value.PublishedValue))
                 {
                     continue;
                 }
@@ -201,7 +201,7 @@ public sealed class PendingChangesService : IPendingChangesService
         IReadOnlyList<PropertyDifference> differences,
         CancellationToken cancellationToken)
     {
-        IReadOnlyList<ContentVersionMeta> versions = await GetRecentVersionsAsync(content.Key);
+        IReadOnlyList<ContentVersionMeta> versions = await GetRecentVersionsAsync(content);
 
         VersionValueReader reader = new();
         HashSet<ChangeKey> unattributed = [.. EnumerateChangeKeys(differences)];
@@ -296,26 +296,48 @@ public sealed class PendingChangesService : IPendingChangesService
     /// <summary>
     /// Reads the most recent saves of a document, newest first.
     /// </summary>
-    /// <param name="documentKey">The key of the document.</param>
+    /// <param name="content">The document.</param>
     /// <returns>The version metadata, or an empty list when the history cannot be read.</returns>
-    private async Task<IReadOnlyList<ContentVersionMeta>> GetRecentVersionsAsync(Guid documentKey)
+    /// <remarks>
+    /// Umbraco files the history of a document that varies by culture under its cultures: asked
+    /// for no culture, it answers with the versions that have none, which for such a document is
+    /// an empty list. Every save writes a row for each culture the document has, so the cultures
+    /// are read in turn and their versions counted once.
+    /// </remarks>
+    private async Task<IReadOnlyList<ContentVersionMeta>> GetRecentVersionsAsync(IContent content)
     {
-        Attempt<PagedModel<ContentVersionMeta>?, ContentVersionOperationStatus> attempt =
-            await _contentVersionService.GetPagedContentVersionsAsync(documentKey, null, 0, MaxVersionsInspected);
+        string?[] cultures = content.ContentType.VariesByCulture() && content.AvailableCultures.Any()
+            ? [.. content.AvailableCultures]
+            : [null];
 
-        if (!attempt.Success || attempt.Result is null)
+        Dictionary<int, ContentVersionMeta> versions = [];
+
+        foreach (string? culture in cultures)
         {
-            _logger.LogWarning(
-                "Could not read the version history for document {DocumentKey}: {Status}. Unpublished changes will be credited to the last save.",
-                documentKey,
-                attempt.Status);
+            Attempt<PagedModel<ContentVersionMeta>?, ContentVersionOperationStatus> attempt =
+                await _contentVersionService.GetPagedContentVersionsAsync(content.Key, culture, 0, MaxVersionsInspected);
 
-            return [];
+            if (!attempt.Success || attempt.Result is null)
+            {
+                _logger.LogWarning(
+                    "Could not read the version history for document {DocumentKey} ({Culture}): {Status}. Unpublished changes will be credited to the last save.",
+                    content.Key,
+                    culture ?? "invariant",
+                    attempt.Status);
+
+                continue;
+            }
+
+            foreach (ContentVersionMeta version in attempt.Result.Items)
+            {
+                versions.TryAdd(version.VersionId, version);
+            }
         }
 
-        return [.. attempt.Result.Items
+        return [.. versions.Values
             .OrderByDescending(version => version.VersionDate)
-            .ThenByDescending(version => version.VersionId)];
+            .ThenByDescending(version => version.VersionId)
+            .Take(MaxVersionsInspected)];
     }
 
     /// <summary>
@@ -512,7 +534,8 @@ public sealed class PendingChangesService : IPendingChangesService
     /// <returns>A lookup of user id to display name, holding only users that still exist.</returns>
     private IReadOnlyDictionary<int, string> ResolveEditorNames(IEnumerable<SaveAttribution> saves)
     {
-        int[] userIds = [.. saves.Select(save => save.UserId).Where(userId => userId > 0).Distinct()];
+        // Umbraco's built-in super user has the id -1, so the sign of an id says nothing about it.
+        int[] userIds = [.. saves.Select(save => save.UserId).Where(userId => userId != Constants.Security.UnknownUserId).Distinct()];
         if (userIds.Length == 0)
         {
             return new Dictionary<int, string>();
@@ -534,6 +557,31 @@ public sealed class PendingChangesService : IPendingChangesService
     /// <returns><c>true</c> when the two values would show differently on the site.</returns>
     private static bool ValuesDiffer(object? left, object? right) =>
         !string.Equals(Normalise(left), Normalise(right), StringComparison.Ordinal);
+
+    /// <summary>
+    /// Compares a saved value with a published one, seeing through the differences in how Umbraco
+    /// stores the same blocks.
+    /// </summary>
+    /// <param name="left">The first stored value.</param>
+    /// <param name="right">The second stored value.</param>
+    /// <returns><c>true</c> when the two values would show differently on the site.</returns>
+    /// <remarks>
+    /// Text that matches is the common case and settles it. Only a block value that does not match
+    /// is read, because publishing a block value whose blocks vary by culture merges it into the
+    /// published copy rather than replacing that copy, and the two can then hold the same blocks
+    /// in a different order for good. See <see cref="BlockValueReader.Canonicalise"/>.
+    /// </remarks>
+    private static bool StoredValuesDiffer(object? left, object? right)
+    {
+        if (!ValuesDiffer(left, right))
+        {
+            return false;
+        }
+
+        return BlockValueReader.Canonicalise(left) is not string canonicalLeft
+            || BlockValueReader.Canonicalise(right) is not string canonicalRight
+            || ValuesDiffer(canonicalLeft, canonicalRight);
+    }
 
     /// <summary>
     /// Compares two values that have already been reduced to their comparable form.
@@ -634,7 +682,8 @@ public sealed class PendingChangesService : IPendingChangesService
 
             if (key.ElementKey is not Guid elementKey)
             {
-                return Normalise(value);
+                // A save that only stored the same blocks differently did not change the property.
+                return BlockValueReader.Canonicalise(value) ?? Normalise(value);
             }
 
             IReadOnlyDictionary<Guid, BlockElementSnapshot>? elements = ReadBlocks(content, key.Property, value);

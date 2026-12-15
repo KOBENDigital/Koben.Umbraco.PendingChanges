@@ -86,6 +86,11 @@ Umbraco **18.0.2** or newer, .NET 10. (18.0.0 and 18.0.1 are excluded by
 - **What changed:** each stored property value's edited value is compared with its published value,
   per culture and segment, so what is flagged is exactly what publishing would push live. A missing
   value and an empty one count as the same thing.
+- **The same blocks, stored differently:** when a block's content varies by culture, Umbraco
+  publishes a block value by merging it into the published copy, which keeps its own storage order.
+  A saved value and a published one can then hold exactly the same blocks and never match as text,
+  however often the page is published. Those are compared by what they hold — every block, value,
+  language and the order of blocks on the page — so a fully published page is not flagged.
 - **Which block:** a value holding blocks is compared block by block, matching each block to the
   published copy of itself by its key, so a block reads as added, changed or removed and a changed
   block names the properties behind it. Nested blocks are part of the same comparison — a block's
@@ -93,6 +98,7 @@ Umbraco **18.0.2** or newer, .NET 10. (18.0.0 and 18.0.1 are excluded by
 - **Who changed it:** the document's save history is walked back (up to 12 versions) and each
   changed value is credited to the save that last changed it. Anything older than that window — or a
   version that Umbraco's content version cleanup has removed — is credited to the oldest save read.
+  A page that varies by culture has its history read for each of its languages.
 - **Which tab:** resolved from the document type's property groups, so a change is pointed at the
   tab an editor would have to open to see it.
 - **Never published:** a document with nothing live reports `NotPublished` and is *not* flagged
